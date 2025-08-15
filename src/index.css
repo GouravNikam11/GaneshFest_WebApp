@@ -1,0 +1,30 @@
+@import url('https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&display=swap');
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  body {
+    font-family: 'Poppins', sans-serif;
+    background: #FFF8E1;
+    min-height: 100vh;
+  }
+}
+
+@layer components {
+  .festival-gradient {
+    background: linear-gradient(135deg, #FF6B35 0%, #8B0000 100%);
+  }
+  
+  .festival-card {
+    @apply bg-white rounded-lg shadow-lg hover:shadow-xl transition-all duration-300 transform hover:-translate-y-2;
+  }
+  
+  .festival-button {
+    @apply bg-festival-orange hover:bg-festival-maroon text-white font-semibold py-2 px-4 rounded-lg transition-all duration-300 transform hover:scale-105;
+  }
+  
+  .festival-input {
+    @apply w-full px-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-festival-orange focus:border-transparent;
+  }
+}
