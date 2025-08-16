@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
-import { FaPlus, FaEdit, FaTrash, FaSignOutAlt, FaSearch } from 'react-icons/fa';
+import { FaPlus, FaEdit, FaTrash, FaSignOutAlt, FaSearch, FaSave, FaExclamationTriangle } from 'react-icons/fa';
 import { apiService } from '../services/api';
 import { AnimatePresence } from 'framer-motion';
 
@@ -14,18 +14,34 @@ const AdvertiserDashboard = () => {
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
   const [editLoading, setEditLoading] = useState(false);
   const [toast, setToast] = useState({ visible: false, message: '', type: 'success' });
+  const [showUpdateConfirmation, setShowUpdateConfirmation] = useState(false);
+  const [updateLoading, setUpdateLoading] = useState(false);
   const adsPerPage = 10;
 
   const [formData, setFormData] = useState({
     advertisementName: '',
     address: '',
     imageFiles: [],
-    imagePreviews: []
+    imagePreviews: [],
+    existingImages: []
   });
 
   useEffect(() => {
     fetchAdvertisements();
   }, []);
+
+  // Reset to first page when search term changes
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchTerm]);
+
+  // Helper function to highlight search terms
+  const highlightSearchTerm = (text, searchTerm) => {
+    if (!searchTerm || !text) return text;
+    
+    const regex = new RegExp(`(${searchTerm})`, 'gi');
+    return text.replace(regex, '<mark class="bg-yellow-200 px-1 rounded">$1</mark>');
+  };
 
   const fetchAdvertisements = async () => {
     try {
@@ -74,26 +90,31 @@ const AdvertiserDashboard = () => {
     setFormData({ ...formData, imagePreviews: newPreviews, imageFiles: newFiles });
   };
 
+  const handleUpdateConfirmation = () => {
+    console.log('Update confirmation triggered');
+    console.log('Current formData:', formData);
+    console.log('Image files count:', formData.imageFiles.length);
+    console.log('Image files:', formData.imageFiles);
+    setShowUpdateConfirmation(true);
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
+    
+    if (editingAd) {
+      // Show confirmation popup for updates
+      handleUpdateConfirmation();
+      return;
+    }
+
+    // Create new advertisement
     try {
-      if (editingAd) {
-        // Update existing advertisement
-        await apiService.updateAdvertisement(editingAd.advertisementId || editingAd.id, {
-          advertisementName: formData.advertisementName,
-          address: formData.address
-          // Note: Image updates would need separate API calls for now
-        });
-        setToast({ visible: true, message: 'Advertisement updated successfully!', type: 'success' });
-      } else {
-        // Create new advertisement
-        await apiService.createAdvertiserAdvertisement({
-          advertisementName: formData.advertisementName,
-          address: formData.address,
-          images: formData.imageFiles
-        });
-        setToast({ visible: true, message: 'Advertisement created successfully!', type: 'success' });
-      }
+      await apiService.createAdvertiserAdvertisement({
+        advertisementName: formData.advertisementName,
+        address: formData.address,
+        images: formData.imageFiles
+      });
+      setToast({ visible: true, message: 'Advertisement created successfully!', type: 'success' });
       fetchAdvertisements();
       resetForm();
       setShowForm(false);
@@ -101,9 +122,99 @@ const AdvertiserDashboard = () => {
       // Auto-hide toast after 3 seconds
       setTimeout(() => setToast({ visible: false, message: '', type: 'success' }), 3000);
     } catch (error) {
-      console.error('Error saving advertisement:', error);
+      console.error('Error creating advertisement:', error);
       setToast({ visible: true, message: `Error: ${error.message}`, type: 'error' });
       setTimeout(() => setToast({ visible: false, message: '', type: 'success' }), 5000);
+    }
+  };
+
+  const executeUpdate = async () => {
+    if (!editingAd) return;
+
+    setUpdateLoading(true);
+    setShowUpdateConfirmation(false);
+
+    try {
+      const advertisementId = editingAd.advertisementId || editingAd.id;
+      
+      // 1. Update advertisement details (PUT API)
+      const updatePayload = {
+        advertisementName: formData.advertisementName,
+        address: formData.address
+      };
+
+      const updatePromise = apiService.updateAdvertisement(advertisementId, updatePayload);
+
+      // 2. Add new images (POST API) - in parallel
+      console.log('formData.imageFiles:', formData.imageFiles);
+      console.log('formData.imageFiles.length:', formData.imageFiles.length);
+      
+      let addImagesPromises = [];
+      if (formData.imageFiles && formData.imageFiles.length > 0) {
+        addImagesPromises = formData.imageFiles.map(async (file) => {
+          console.log('Processing image file:', file);
+          const imageFormData = new FormData();
+          imageFormData.append('images', file);
+          console.log('Image FormData entries:', Array.from(imageFormData.entries()));
+          return apiService.addAdvertisementImage(advertisementId, imageFormData);
+        });
+      }
+
+      // 3. Delete marked images (DELETE API) - in parallel
+      let deleteImagesPromises = [];
+      if (formData.existingImages && formData.existingImages.filter(img => img.markedForDeletion).length > 0) {
+        deleteImagesPromises = formData.existingImages
+          .filter(img => img.markedForDeletion)
+          .map(async (img) => {
+            return apiService.deleteAdvertisementImage(advertisementId, img.imageId);
+          });
+      }
+
+      // Execute all operations in parallel
+      const allPromises = [updatePromise];
+      if (addImagesPromises.length > 0) {
+        allPromises.push(...addImagesPromises);
+      }
+      if (deleteImagesPromises.length > 0) {
+        allPromises.push(...deleteImagesPromises);
+      }
+
+      const results = await Promise.all(allPromises);
+      const updateResult = results[0];
+      const imageResults = results.slice(1);
+
+      // Check if any operations failed
+      const allResults = [updateResult, ...imageResults];
+      const hasErrors = allResults.some(result => !result || result.error);
+
+      if (hasErrors) {
+        throw new Error('Some operations failed. Please check the details.');
+      }
+
+      // Refresh data and reset form
+      await fetchAdvertisements();
+      resetForm();
+      setShowForm(false);
+      setEditingAd(null);
+
+      setToast({ 
+        visible: true, 
+        message: 'Advertisement updated successfully with all changes!', 
+        type: 'success' 
+      });
+
+      setTimeout(() => setToast({ visible: false, message: '', type: 'success' }), 3000);
+
+    } catch (error) {
+      console.error('Error updating advertisement:', error);
+      setToast({ 
+        visible: true, 
+        message: `Update failed: ${error.message}`, 
+        type: 'error' 
+      });
+      setTimeout(() => setToast({ visible: false, message: '', type: 'success' }), 5000);
+    } finally {
+      setUpdateLoading(false);
     }
   };
 
@@ -119,36 +230,42 @@ const AdvertiserDashboard = () => {
         advertisementName: advertisementData.advertisementName || advertisementData.name || '',
         address: advertisementData.address || '',
         imageFiles: [],
-        imagePreviews: (advertisementData.images || []).map(img => 
-          typeof img === 'string' ? img : img.imagePath
-        )
+        imagePreviews: [], // Start with empty array for new uploads
+        existingImages: (advertisementData.images || []).map(img => ({
+          imageId: img.imageId,
+          imagePath: typeof img === 'string' ? img : img.imagePath,
+          markedForDeletion: false
+        }))
       });
       setShowForm(true);
     } catch (error) {
       console.error('Error fetching advertisement for edit:', error);
       // Fallback to using the existing ad data if API call fails
-      setEditingAd(ad);
-      setFormData({
+    setEditingAd(ad);
+    setFormData({
         advertisementName: ad.advertisementName || ad.name || '',
         address: ad.address || '',
-        imageFiles: [],
-        imagePreviews: (ad.images || []).map(img => 
-          typeof img === 'string' ? img : img.imagePath
-        )
-      });
-      setShowForm(true);
+      imageFiles: [],
+        imagePreviews: [], // Start with empty array for new uploads
+        existingImages: (ad.images || []).map(img => ({
+          imageId: img.imageId,
+          imagePath: typeof img === 'string' ? img : img.imagePath,
+          markedForDeletion: false
+        }))
+    });
+    setShowForm(true);
     } finally {
       setEditLoading(false);
     }
   };
 
   const handleDelete = async (id) => {
-    try {
-      await apiService.deleteAdvertisement(id);
-      fetchAdvertisements();
+      try {
+        await apiService.deleteAdvertisement(id);
+        fetchAdvertisements();
       setConfirmDeleteId(null); // Clear the confirmation popup
-    } catch (error) {
-      console.error('Error deleting advertisement:', error);
+      } catch (error) {
+        console.error('Error deleting advertisement:', error);
       setConfirmDeleteId(null); // Clear the confirmation popup even on error
     }
   };
@@ -158,7 +275,8 @@ const AdvertiserDashboard = () => {
       advertisementName: '',
       address: '',
       imageFiles: [],
-      imagePreviews: []
+      imagePreviews: [],
+      existingImages: []
     });
     setEditingAd(null);
   };
@@ -175,10 +293,30 @@ const AdvertiserDashboard = () => {
     ...ad // Keep all other properties
   }));
   
-  const filteredAds = safeAdvertisementsWithDefaults.filter(ad =>
-    (ad.advertisementName || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
-    (ad.address || '').toLowerCase().includes(searchTerm.toLowerCase())
-  );
+  // Debug search functionality
+  console.log('Search term:', searchTerm);
+  console.log('Total advertisements:', safeAdvertisementsWithDefaults.length);
+  console.log('Sample advertisement data:', safeAdvertisementsWithDefaults[0]);
+  
+  const filteredAds = safeAdvertisementsWithDefaults.filter(ad => {
+    const nameMatch = (ad.advertisementName || '').toLowerCase().includes(searchTerm.toLowerCase());
+    const addressMatch = (ad.address || '').toLowerCase().includes(searchTerm.toLowerCase());
+    const isMatch = nameMatch || addressMatch;
+    
+    if (searchTerm && isMatch) {
+      console.log('Match found:', { 
+        name: ad.advertisementName, 
+        address: ad.address, 
+        searchTerm,
+        nameMatch,
+        addressMatch
+      });
+    }
+    
+    return isMatch;
+  });
+  
+  console.log('Filtered advertisements count:', filteredAds.length);
 
   const indexOfLastAd = currentPage * adsPerPage;
   const indexOfFirstAd = indexOfLastAd - adsPerPage;
@@ -241,6 +379,25 @@ const AdvertiserDashboard = () => {
               onChange={(e) => setSearchTerm(e.target.value)}
               className="festival-input pl-10 w-64"
             />
+            {searchTerm && (
+              <button
+                onClick={() => setSearchTerm('')}
+                className="absolute right-3 top-1/2 transform -translate-y-1/2 text-gray-400 hover:text-gray-600 transition-colors"
+                title="Clear search"
+              >
+                ×
+              </button>
+            )}
+            {searchTerm && (
+              <div className="absolute -bottom-6 left-0 text-sm text-gray-600">
+                {filteredAds.length} result{filteredAds.length !== 1 ? 's' : ''} found
+                {searchTerm && (
+                  <span className="ml-2 text-gray-500">
+                    for "{searchTerm}"
+                  </span>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
@@ -299,26 +456,54 @@ const AdvertiserDashboard = () => {
                 </label>
                 
                 {/* Show existing images when editing */}
-                {editingAd && formData.imagePreviews.length > 0 && (
+                {editingAd && formData.existingImages && formData.existingImages.length > 0 ? (
                   <div className="mb-4">
-                    <p className="text-sm text-gray-600 mb-2">Current Images:</p>
+                    <div className="flex items-center justify-between mb-2">
+                      <label className="block text-sm font-semibold text-gray-700">
+                        Existing Images
+                      </label>
+                      {formData.existingImages.filter(img => img.markedForDeletion).length > 0 && (
+                        <span className="text-xs bg-red-100 text-red-700 px-2 py-1 rounded-full">
+                          {formData.existingImages.filter(img => img.markedForDeletion).length} marked for deletion
+                        </span>
+                      )}
+                    </div>
                     <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                      {formData.imagePreviews.map((image, index) => (
-                        <div key={index} className="relative">
+                      {formData.existingImages.map((img, index) => (
+                        <div key={img.imageId || index} className={`relative ${img.markedForDeletion ? 'opacity-50' : ''}`}>
                           <img
-                            src={image}
-                            alt={`Current ${index + 1}`}
+                            src={img.imagePath}
+                            alt={`Existing ${index + 1}`}
                             className="w-full h-32 object-cover rounded-lg"
                           />
-                          <div className="absolute top-2 right-2 bg-blue-500 text-white text-xs px-2 py-1 rounded">
-                            Current
-                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const updated = [...formData.existingImages];
+                              updated[index] = {
+                                ...updated[index],
+                                markedForDeletion: !updated[index].markedForDeletion
+                              };
+                              setFormData({ ...formData, existingImages: updated });
+                            }}
+                            className="absolute top-2 right-2 bg-red-500 text-white rounded-full w-6 h-6 flex items-center justify-center text-sm"
+                            title={img.markedForDeletion ? 'Undo delete' : 'Mark for delete'}
+                          >
+                            ×
+                          </button>
                         </div>
                       ))}
                     </div>
                   </div>
-                )}
+                ) : editingAd ? (
+                  <div className="mb-4">
+                    <p className="text-gray-500 mb-4">No existing images.</p>
+                  </div>
+                ) : null}
                 
+                <label className="block text-sm font-semibold text-gray-700 mb-2">
+                  {editingAd ? 'Add New Images' : 'Images *'}
+                </label>
                 <input
                   type="file"
                   multiple
@@ -332,34 +517,44 @@ const AdvertiserDashboard = () => {
                 </p>
                 
                 {/* Show new image previews */}
-                {formData.imageFiles.length > 0 && (
+                {formData.imagePreviews.length > 0 && (
                   <div className="mt-4">
                     <p className="text-sm text-gray-600 mb-2">New Images to Upload:</p>
                     <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                      {formData.imageFiles.map((file, index) => (
-                        <div key={index} className="relative">
-                          <img
-                            src={URL.createObjectURL(file)}
+                    {formData.imagePreviews.map((image, index) => (
+                      <div key={index} className="relative">
+                        <img
+                          src={image}
                             alt={`New ${index + 1}`}
-                            className="w-full h-32 object-cover rounded-lg"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => removeImage(index)}
-                            className="absolute top-2 right-2 bg-red-500 text-white rounded-full w-6 h-6 flex items-center justify-center text-sm"
-                          >
-                            ×
-                          </button>
-                        </div>
-                      ))}
+                          className="w-full h-32 object-cover rounded-lg"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => removeImage(index)}
+                          className="absolute top-2 right-2 bg-red-500 text-white rounded-full w-6 h-6 flex items-center justify-center text-sm"
+                        >
+                          ×
+                        </button>
+                      </div>
+                    ))}
                     </div>
                   </div>
                 )}
               </div>
 
               <div className="flex gap-4">
-                <button type="submit" className="festival-button">
-                  {editingAd ? 'Update Advertisement' : 'Create Advertisement'}
+                <button type="submit" className="festival-button flex items-center gap-2">
+                  {editingAd ? (
+                    <>
+                      <FaSave />
+                      Update Advertisement
+                    </>
+                  ) : (
+                    <>
+                      <FaPlus />
+                      Create Advertisement
+                    </>
+                  )}
                 </button>
                 <button
                   type="button"
@@ -378,6 +573,23 @@ const AdvertiserDashboard = () => {
 
         {/* Advertisements Table */}
         <div className="bg-white rounded-lg shadow-xl overflow-hidden">
+          {/* Search Summary */}
+          {searchTerm && (
+            <div className="px-6 py-4 bg-gray-50 border-b">
+              <div className="flex items-center justify-between">
+                <div className="text-sm text-gray-600">
+                  <span className="font-medium">{filteredAds.length}</span> advertisement{filteredAds.length !== 1 ? 's' : ''} found for "{searchTerm}"
+                </div>
+                <button
+                  onClick={() => setSearchTerm('')}
+                  className="text-festival-orange hover:text-festival-dark text-sm underline"
+                >
+                  Clear search
+                </button>
+              </div>
+            </div>
+          )}
+          
           <div className="overflow-x-auto">
             <table className="w-full">
               <thead className="festival-gradient text-white">
@@ -389,54 +601,78 @@ const AdvertiserDashboard = () => {
                 </tr>
               </thead>
               <tbody>
-                {currentAds.map((ad) => (
-                  <tr key={ad.id} className="border-b hover:bg-gray-50">
-                    <td className="px-6 py-4">
-                      <div className="font-semibold text-festival-dark">{ad.advertisementName || ad.name}</div>
-                    </td>
-                    <td className="px-6 py-4">
-                      <span className="text-gray-600">{ad.address || 'N/A'}</span>
-                    </td>
-                    <td className="px-6 py-4">
-                      <div className="flex gap-2">
-                        {(ad.images || []).slice(0, 3).map((image, index) => (
-                          <img
-                            key={index}
-                            src={typeof image === 'string' ? image : image.imagePath}
-                            alt={`Ad ${index + 1}`}
-                            className="w-12 h-12 object-cover rounded-lg"
-                          />
-                        ))}
-                        {(ad.images || []).length > 3 && (
-                          <div className="w-12 h-12 bg-gray-200 rounded-lg flex items-center justify-center text-xs text-gray-500">
-                            +{(ad.images || []).length - 3}
-                          </div>
-                        )}
-                      </div>
-                    </td>
-                    <td className="px-6 py-4">
-                      <div className="flex items-center justify-center gap-2">
-                        <button
-                          onClick={() => handleEdit(ad)}
-                          disabled={editLoading}
-                          className={`text-blue-600 hover:text-blue-800 ${editLoading ? 'opacity-50 cursor-not-allowed' : ''}`}
-                        >
-                          {editLoading ? (
-                            <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-blue-600"></div>
-                          ) : (
-                            <FaEdit />
+                {currentAds.length > 0 ? (
+                  currentAds.map((ad) => (
+                    <tr key={ad.id} className="border-b hover:bg-gray-50">
+                      <td className="px-6 py-4">
+                        <div className="font-semibold text-festival-dark" dangerouslySetInnerHTML={{ __html: highlightSearchTerm(ad.advertisementName || ad.name, searchTerm) }}></div>
+                      </td>
+                      <td className="px-6 py-4">
+                        <span className="text-gray-600" dangerouslySetInnerHTML={{ __html: highlightSearchTerm(ad.address || 'N/A', searchTerm) }}></span>
+                      </td>
+                      <td className="px-6 py-4">
+                        <div className="flex gap-2">
+                          {(ad.images || []).slice(0, 3).map((image, index) => (
+                            <img
+                              key={index}
+                              src={typeof image === 'string' ? image : image.imagePath}
+                              alt={`Ad ${index + 1}`}
+                              className="w-12 h-12 object-cover rounded-lg"
+                            />
+                          ))}
+                          {(ad.images || []).length > 3 && (
+                            <div className="w-12 h-12 bg-gray-200 rounded-lg flex items-center justify-center text-xs text-gray-500">
+                              +{(ad.images || []).length - 3}
+                            </div>
                           )}
-                        </button>
-                        <button
-                          onClick={() => setConfirmDeleteId(ad.id)}
-                          className="text-red-600 hover:text-red-800"
-                        >
-                          <FaTrash />
-                        </button>
-                      </div>
+                        </div>
+                      </td>
+                      <td className="px-6 py-4">
+                        <div className="flex items-center justify-center gap-2">
+                          <button
+                            onClick={() => handleEdit(ad)}
+                            disabled={editLoading}
+                            className={`text-blue-600 hover:text-blue-800 ${editLoading ? 'opacity-50 cursor-not-allowed' : ''}`}
+                          >
+                            {editLoading ? (
+                              <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-blue-600"></div>
+                            ) : (
+                              <FaEdit />
+                            )}
+                          </button>
+                          <button
+                            onClick={() => setConfirmDeleteId(ad.id)}
+                            className="text-red-600 hover:text-red-800"
+                          >
+                            <FaTrash />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                ) : (
+                  <tr>
+                    <td colSpan="4" className="px-6 py-8 text-center text-gray-500">
+                      {searchTerm ? (
+                        <div>
+                          <p className="text-lg font-medium mb-2">No advertisements found</p>
+                          <p className="text-sm">Try adjusting your search terms or clear the search to see all advertisements.</p>
+                          <button
+                            onClick={() => setSearchTerm('')}
+                            className="mt-3 text-festival-orange hover:text-festival-dark underline"
+                          >
+                            Clear search
+                          </button>
+                        </div>
+                      ) : (
+                        <div>
+                          <p className="text-lg font-medium mb-2">No advertisements available</p>
+                          <p className="text-sm">Create your first advertisement to get started.</p>
+                        </div>
+                      )}
                     </td>
                   </tr>
-                ))}
+                )}
               </tbody>
             </table>
           </div>
@@ -503,6 +739,70 @@ const AdvertiserDashboard = () => {
           )}
         </AnimatePresence>
 
+        {/* Update Confirmation Modal */}
+        <AnimatePresence>
+          {showUpdateConfirmation && (
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4"
+            >
+              <motion.div
+                initial={{ y: 30, opacity: 0, scale: 0.95 }}
+                animate={{ y: 0, opacity: 1, scale: 1 }}
+                exit={{ y: 30, opacity: 0, scale: 0.95 }}
+                transition={{ type: 'spring', stiffness: 300, damping: 24 }}
+                className="bg-white rounded-xl shadow-2xl w-full max-w-md p-6"
+              >
+                <div className="flex items-start gap-4">
+                  <div className="shrink-0 w-12 h-12 rounded-full bg-blue-100 flex items-center justify-center text-blue-600 text-2xl">
+                    <FaExclamationTriangle />
+                  </div>
+                  <div className="flex-1">
+                    <h3 className="text-xl font-bold text-festival-dark mb-2">Confirm Changes</h3>
+                    <div className="space-y-2 mb-6 text-sm text-gray-600">
+                      <p>• Update advertisement details</p>
+                      {formData.imageFiles.length > 0 && (
+                        <p>• Add {formData.imageFiles.length} new image(s)</p>
+                      )}
+                      {formData.existingImages.filter(img => img.markedForDeletion).length > 0 && (
+                        <p>• Delete {formData.existingImages.filter(img => img.markedForDeletion).length} image(s)</p>
+                      )}
+                    </div>
+                    <div className="flex justify-end gap-3">
+                      <button
+                        onClick={() => setShowUpdateConfirmation(false)}
+                        disabled={updateLoading}
+                        className="px-4 py-2 rounded-lg bg-gray-100 text-gray-700 hover:bg-gray-200 font-semibold disabled:opacity-50"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        onClick={executeUpdate}
+                        disabled={updateLoading}
+                        className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold flex items-center gap-2 disabled:opacity-50"
+                      >
+                        {updateLoading ? (
+                          <>
+                            <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white"></div>
+                            Updating...
+                          </>
+                        ) : (
+                          <>
+                            <FaSave />
+                            Confirm Update
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </motion.div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
         {/* Toast Notifications */}
         <AnimatePresence>
           {toast.visible && (
@@ -511,7 +811,9 @@ const AdvertiserDashboard = () => {
               animate={{ y: 0, opacity: 1 }}
               exit={{ y: 20, opacity: 0 }}
               className={`fixed bottom-6 left-1/2 -translate-x-1/2 px-4 py-3 rounded-lg shadow-lg z-50 text-white ${
-                toast.type === 'success' ? 'bg-green-600' : 'bg-red-600'
+                toast.type === 'success' ? 'bg-green-600' : 
+                toast.type === 'error' ? 'bg-red-600' : 
+                toast.type === 'info' ? 'bg-blue-600' : 'bg-gray-600'
               }`}
             >
               {toast.message}

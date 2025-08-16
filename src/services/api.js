@@ -52,13 +52,13 @@ api.interceptors.request.use(
   (config) => {
     // Only add Authorization header if it's not already set
     if (!config.headers.Authorization) {
-      const adminToken = sessionStorage.getItem('adminToken');
-      const advertiserToken = sessionStorage.getItem('advertiserToken');
-      
-      if (adminToken) {
-        config.headers.Authorization = `Bearer ${adminToken}`;
-      } else if (advertiserToken) {
-        config.headers.Authorization = `Bearer ${advertiserToken}`;
+    const adminToken = sessionStorage.getItem('adminToken');
+    const advertiserToken = sessionStorage.getItem('advertiserToken');
+    
+    if (adminToken) {
+      config.headers.Authorization = `Bearer ${adminToken}`;
+    } else if (advertiserToken) {
+      config.headers.Authorization = `Bearer ${advertiserToken}`;
       }
     }
     
@@ -606,7 +606,8 @@ export const apiService = {
   getAllAdvertisements: async () => {
     try {
       // Expand ads to ensure continuous sliders have enough items
-      const base = dummyData.advertisements;
+      const response = await api.get('/public/PublicMandals/getalladvertisements', {});
+      const base = response.data;
       const expanded = Array.from({ length: 12 }, (_, i) => {
         const src = base[i % base.length];
         return {
@@ -647,7 +648,7 @@ export const apiService = {
       if (!advertiserToken) {
         throw new Error('Advertiser token not found. Please login as advertiser.');
       }
-
+      console.log('adData', adData);
       const response = await api.put(`/advertiser/Advertisements/${id}`, adData, {
         headers: { 'Authorization': `Bearer ${advertiserToken}` }
       });
@@ -672,6 +673,50 @@ export const apiService = {
       return response;
     } catch (error) {
       console.error('Error deleting advertisement:', error);
+      throw error;
+    }
+  },
+
+  addAdvertisementImage: async (advertisementId, formData) => {
+    try {
+      // Get advertiser token specifically for this API call
+      const advertiserToken = sessionStorage.getItem('advertiserToken');
+      if (!advertiserToken) {
+        throw new Error('Advertiser token not found. Please login as advertiser.');
+      }
+
+      console.log('addAdvertisementImage called with:');
+      console.log('advertisementId:', advertisementId);
+      console.log('formData:', formData);
+      console.log('FormData entries:', Array.from(formData.entries()));
+
+      const response = await api.post(`/advertiser/Advertisements/${advertisementId}/images`, formData, {
+        headers: { 
+          'Content-Type': 'multipart/form-data',
+          'Authorization': `Bearer ${advertiserToken}` 
+        }
+      });
+      return response;
+    } catch (error) {
+      console.error('Error adding advertisement image:', error);
+      throw error;
+    }
+  },
+
+  deleteAdvertisementImage: async (advertisementId, imageId) => {
+    try {
+      // Get advertiser token specifically for this API call
+      const advertiserToken = sessionStorage.getItem('advertiserToken');
+      if (!advertiserToken) {
+        throw new Error('Advertiser token not found. Please login as advertiser.');
+      }
+
+      const response = await api.delete(`/advertiser/Advertisements/${advertisementId}/images/${imageId}`, {
+        headers: { 'Authorization': `Bearer ${advertiserToken}` }
+      });
+      return response;
+    } catch (error) {
+      console.error('Error deleting advertisement image:', error);
       throw error;
     }
   },
